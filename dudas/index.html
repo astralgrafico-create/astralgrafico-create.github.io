@@ -139,6 +139,9 @@ details.respaldo pre { margin-top: 10px; background: var(--bg) }
 .wa { background: var(--wa); color: var(--wa-ink); border-color: var(--wa) }
 .wa svg { width: 20px; height: 20px; fill: currentColor; flex: none }
 .wa[aria-disabled="true"] { opacity: .5; pointer-events: none }
+ul.lotes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: .92rem }
+ul.lotes li { background: var(--accent-soft); border-radius: 10px; padding: 8px 12px }
+ul.lotes li.ok { background: var(--ok-soft); color: var(--ok); font-weight: 700 }
 .recordatorio { display: flex; flex-direction: column; gap: 10px; background: var(--ok-soft); border-radius: 14px; padding: 14px }
 .recordatorio p { font-weight: 700 }
 .pedir { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 14px; padding: 14px; background: var(--surface) }
@@ -193,6 +196,7 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
     <button class="cerrar" type="button" id="cerrar2">Salir</button>
   </div>
   <p class="muted" id="res-nota"></p>
+  <ul class="lotes" id="res-lotes" hidden></ul>
   <div class="lista" id="res-lista"></div>
   <div class="directo" id="res-directo" hidden>
     <button class="primario" type="button" id="enviar-directo">Enviar respuestas</button>
@@ -217,8 +221,12 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
     <pre id="res-texto" hidden></pre>
   </details>
   <div class="pedir" id="res-pedir" hidden>
-    <a class="boton" id="pedir-revision" href="#" target="_blank" rel="noopener">Pedir una revisión ahora</a>
-    <p class="muted">Se abre GitHub: abajo escribe <strong>revisar</strong> y toca «Comment». En unos minutos empieza la revisión (procesa lo que hay en ENTRADA y aplica las respuestas que llegaron).</p>
+    <h2>Pedir una revisión</h2>
+    <p class="muted">Procesa lo que hay en ENTRADA y aplica las respuestas que llegaron.</p>
+    <a class="boton" id="pedir-revision" href="#" target="_blank" rel="noopener">Por GitHub (parte al tiro)</a>
+    <p class="muted" id="pedir-gh-nota">Necesitas la sesión de GitHub iniciada: abajo escribe <strong>revisar</strong> y toca «Comment».</p>
+    <button type="button" id="pedir-drive">Sin GitHub (parte dentro de la hora)</button>
+    <p class="estado" id="pedir-estado" role="status"></p>
   </div>
 </main>
 
@@ -263,6 +271,15 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
   const mmss = (s) => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
   const fmtVence = (iso) => new Intl.DateTimeFormat("es-CL", { weekday: "short", day: "numeric", month: "short", hour: "2-digit",
     minute: "2-digit", hourCycle: "h23", timeZone: "America/Santiago" }).format(new Date(iso)).replace(/,/g, "");
+  // El lote (lo subido un mismo día) sale entero o no sale: cuántas dudas de ese lote quedan sin responder aquí
+  const fmtDia = (dia) => new Intl.DateTimeFormat("es-CL", { weekday: "long", day: "numeric", timeZone: "UTC" }).format(new Date(dia + "T12:00:00Z")).replace(/,/g, "");
+  const faltanLote = (L) => DUDAS.filter(x => x.inf.lote && x.inf.lote.dia === L.dia && !resp[x.id]).length;
+  function textoLote(L, conInformes) {
+    const f = faltanLote(L);
+    return `Lote del ${fmtDia(L.dia)}` + (conInformes ? ` (${L.informes} ${L.informes === 1 ? "informe" : "informes"})` : "") + " · "
+      + (f ? (f === 1 ? "falta 1 duda para que salga" : `faltan ${f} dudas para que salga`) : "listo de tu parte")
+      + (L.entrada ? " · falta procesar un audio de ese día" : "") + (L.retenido ? " · retenido" : "");
+  }
   const poner = (nodo, ...hijos) => nodo.replaceChildren(...hijos.flat().filter(h => h != null && h !== false));
   const mostrar = (cual) => { for (const [k, p] of Object.entries(pantallas)) p.hidden = k !== cual; window.scrollTo(0, 0); };
 
@@ -359,7 +376,7 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
     urls = new Map(); llave = null; datos = null; DUDAS = []; editando = false; completa = false; borrador = ""; errorDuda = "";
     for (const id of ["tarjeta", "res-lista", "chips", "avance"]) $("#" + id).replaceChildren();
     for (const id of ["res-texto", "paciente", "datos", "cuenta", "res-titulo", "res-nota", "res-estado"]) $("#" + id).textContent = "";
-    $("#wa").href = "#"; $("#res-recordar").hidden = true; $("#res-pedir").hidden = true; $("#pedir-revision").href = "#";
+    $("#wa").href = "#"; $("#res-recordar").hidden = true; $("#res-pedir").hidden = true; $("#pedir-revision").href = "#"; $("#pedir-estado").textContent = "";
     mostrar("candado");
   }
   $("#cerrar").addEventListener("click", () => cerrar(true)); $("#cerrar2").addEventListener("click", () => cerrar(true));
@@ -387,7 +404,9 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
   function empezar() {
     ultimoUso = Date.now(); cargado = Date.now();
     if (datos.hasta && Date.now() > new Date(datos.hasta)) { datos = { informes: [] }; return final("Esta lista ya venció", "Pide la lista nueva."); }
-    const informes = [...datos.informes].sort((a, b) => String(a.vence || "9").localeCompare(String(b.vence || "9")));
+    // Por lote, el más antiguo primero (Andrés, 20-12-2026: que se parta por lo que libera un lote), y dentro del lote por vencimiento
+    const orden = (i) => String((i.lote && i.lote.dia) || "9") + String(i.vence || "9");
+    const informes = [...datos.informes].sort((a, b) => orden(a).localeCompare(orden(b)));
     DUDAS = informes.flatMap(inf => inf.dudas.map(d => ({ ...d, inf })));
     const guardadas = leer(); resp = {};
     for (const d of DUDAS) if (guardadas[d.id]) resp[d.id] = guardadas[d.id];
@@ -399,11 +418,17 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
   }
   function final(titulo, nota) {
     $("#res-titulo").textContent = titulo; $("#res-nota").textContent = nota;
-    $("#res-lista").replaceChildren(); $("#res-directo").hidden = true; $("#res-respaldo").hidden = true; pintarPedir(); mostrar("resumen");
+    $("#res-lista").replaceChildren(); $("#res-lotes").hidden = true; $("#res-directo").hidden = true; $("#res-respaldo").hidden = true; pintarPedir(); mostrar("resumen");
   }
   // Andrés pide una revisión desde GitHub (20-12-2026): el link va dentro de los datos cifrados, así la página pública no lo muestra.
   const urlRevision = () => (ANDRES && datos && typeof datos.revision === "string" && datos.revision.startsWith("https://github.com/")) ? datos.revision : "";
-  function pintarPedir() { const u = urlRevision(); $("#res-pedir").hidden = !u; $("#pedir-revision").href = u || "#"; }
+  const hayBuzon = () => !!datos && Array.isArray(datos.buzon) && datos.buzon.length > 0;
+  function pintarPedir() {
+    const u = urlRevision(), b = ANDRES && hayBuzon();
+    $("#res-pedir").hidden = !(u || b);
+    $("#pedir-revision").href = u || "#"; $("#pedir-revision").hidden = !u; $("#pedir-gh-nota").hidden = !u;
+    $("#pedir-drive").hidden = !b;
+  }
 
   // ---------- audio: el trozo se descifra al abrir la duda ----------
   async function cargarAudio(d) {
@@ -496,7 +521,8 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
       ANDRES ? el("span", { class: "chip" }, "Revisa Andrés") : null,
       inf.prueba ? el("span", { class: "chip urgente" }, "Prueba") : null,
       deEste > 1 ? el("span", { class: "chip" }, `Duda ${inf.dudas.findIndex(x => x.id === d.id) + 1} de ${deEste} de este paciente`) : null,
-      inf.vence ? el("span", { class: "chip" + (h < 8 ? " urgente" : "") }, (h < 0 ? "Venció " : "Vence ") + fmtVence(inf.vence)) : null);
+      inf.lote ? el("span", { class: "chip" + (h != null && h < 8 ? " urgente" : "") }, textoLote(inf.lote))
+        : inf.vence ? el("span", { class: "chip" + (h < 8 ? " urgente" : "") }, (h < 0 ? "Venció " : "Vence ") + fmtVence(inf.vence)) : null);
 
     let cuerpo;
     if (r && !editando) {
@@ -572,6 +598,9 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
       vistos.get(inf).map(([d, j]) => el("button", { class: "fila", type: "button", onclick: () => ir(j) },
         el("span", { class: "r" + (resp[d.id] ? "" : " falta") }, `${d.n}. ` + (resp[d.id] ? textoResp(resp[d.id]) : "Sin responder")),
         el("span", { class: "ir" }, (d.seg ? d.seg + " " : "") + "›"))))));
+    const lotes = [...new Map(DUDAS.filter(d => d.inf.lote).map(d => [d.inf.lote.dia, d.inf.lote])).values()];
+    $("#res-lotes").hidden = !lotes.length;
+    $("#res-lotes").replaceChildren(...lotes.map(L => el("li", { class: faltanLote(L) ? "" : "ok" }, (faltanLote(L) ? "" : "✓ ") + textoLote(L, true))));
     const txt = mensaje();
     pintarEnvio();
     $("#wa").href = txt ? "https://wa.me/?text=" + encodeURIComponent(txt) : "#";
@@ -600,18 +629,14 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
     if (!hay) { $("#res-respaldo").open = true; return; }
     b.disabled = !hechas || al_dia; b.textContent = al_dia ? "Enviadas ✓" : (env ? "Enviar de nuevo" : "Enviar respuestas");
     e.className = "estado" + (mal ? " mal" : al_dia ? " ok" : "");
-    e.textContent = aviso || (al_dia ? (ANDRES ? `Llegaron el ${hora(env.hora)}. Para aplicarlas al tiro, ` + (urlRevision() ? "pide una revisión con el botón de abajo" : "avisa «listo» en la conversación de configuración") + "; si no, las aplica la revisión siguiente."
+    e.textContent = aviso || (al_dia ? (ANDRES ? `Llegaron el ${hora(env.hora)}. Para aplicarlas antes, pide una revisión abajo; si no, las aplica la revisión siguiente.`
         : `Llegaron el ${hora(env.hora)}. No hace falta mandarlas por WhatsApp.`)
       : env && hechas ? "Cambiaste o agregaste respuestas después de enviar: envíalas de nuevo."
       : hechas ? (ANDRES ? "Llegan directo. Lo que pasaste a Cami queda para ella." : "Llegan directo, sin pasar por WhatsApp.")
       : ANDRES ? "Resuelve al menos una duda para enviar. Lo que pasaste a Cami queda para ella." : "Responde al menos una duda para enviar.");
   }
-  $("#enviar-directo").addEventListener("click", async () => {
-    const b = $("#enviar-directo"); if (!datos || !llave) return;
-    b.disabled = true; b.textContent = "Enviando…";
-    const marca = huella(), ahora = new Date().toISOString();
-    const cuerpo = new TextEncoder().encode(JSON.stringify({ v: 1, enviado: ahora, lista: datos.creado, quien: QUIEN_NOMBRE, respuestas: DUDAS.filter(d => enviable(resp[d.id])).map(d => (
-      { informe: d.inf.informe || null, paciente: d.inf.paciente, clinica: d.inf.clinica, n: d.n, seg: d.seg || null, duda: d.texto, tipo: resp[d.id].tipo, texto: resp[d.id].texto, ...(resp[d.id].p ? { propuesta: true } : {}) })) }));
+  // deja un archivo en Drive por una dirección de un solo uso y comprueba que llegó tal cual
+  async function alBuzon(cuerpo) {
     const sha = hex(await crypto.subtle.digest("SHA-256", cuerpo));
     let usados = leerJson(BUZON, {}); usados = usados.lista === datos.creado && Array.isArray(usados.usados) ? usados.usados : [];
     let ok = false, sinRed = false;
@@ -624,6 +649,24 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
         ok = r.ok && !!j && j.sha256Checksum === sha;   // llegó, y llegó tal cual
       } catch (x) { sinRed = true; break; }
     }
+    return { ok, sinRed };
+  }
+  $("#pedir-drive").addEventListener("click", async () => {
+    const b = $("#pedir-drive"), e = $("#pedir-estado"); if (!datos || !llave || !ANDRES) return;
+    b.disabled = true; e.className = "estado"; e.textContent = "Enviando el pedido…";
+    const { ok, sinRed } = await alBuzon(new TextEncoder().encode(JSON.stringify({ v: 1, tipo: "pedido_revision", quien: QUIEN_NOMBRE, enviado: new Date().toISOString() })));
+    b.disabled = false;
+    e.className = "estado " + (ok ? "ok" : "mal");
+    e.textContent = ok ? `Pedido enviado a las ${hora(new Date().toISOString()).split(" ").pop()}. La revisión parte dentro de la próxima hora.`
+      : sinRed ? "No se pudo enviar. Revisa la conexión y vuelve a intentarlo." : "No se pudo enviar desde aquí. Pídela por GitHub o en la conversación de configuración.";
+  });
+  $("#enviar-directo").addEventListener("click", async () => {
+    const b = $("#enviar-directo"); if (!datos || !llave) return;
+    b.disabled = true; b.textContent = "Enviando…";
+    const marca = huella(), ahora = new Date().toISOString();
+    const cuerpo = new TextEncoder().encode(JSON.stringify({ v: 1, enviado: ahora, lista: datos.creado, quien: QUIEN_NOMBRE, respuestas: DUDAS.filter(d => enviable(resp[d.id])).map(d => (
+      { informe: d.inf.informe || null, paciente: d.inf.paciente, clinica: d.inf.clinica, n: d.n, seg: d.seg || null, duda: d.texto, tipo: resp[d.id].tipo, texto: resp[d.id].texto, ...(resp[d.id].p ? { propuesta: true } : {}) })) }));
+    const { ok, sinRed } = await alBuzon(cuerpo);
     if (!datos) return;
     if (ok) { const antes = leerJson(ENVIADAS, null), previos = antes && Array.isArray(antes.items) ? antes.items : [];
       ponerJson(ENVIADAS, { huella: marca, hora: ahora, items: [...new Set([...previos, ...entradas()])].slice(-500) }); return pintarEnvio(); }
