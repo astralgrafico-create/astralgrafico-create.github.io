@@ -642,12 +642,17 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
     let ok = false, sinRed = false;
     for (let i = 0; i < datos.buzon.length && !ok; i++) {
       if (usados.includes(i)) continue;
-      try {
-        const r = await fetch(datos.buzon[i], { method: "PUT", headers: { "Content-Type": "application/json" }, body: cuerpo });
-        let j = null; try { j = await r.json(); } catch (x) {}
-        usados.push(i); ponerJson(BUZON, { lista: datos.creado, usados });
-        ok = r.ok && !!j && j.sha256Checksum === sha;   // llegó, y llegó tal cual
-      } catch (x) { sinRed = true; break; }
+      // si el celular pierde la conexión un momento, reintenta en la MISMA dirección (repetir no duplica el archivo;
+      // Andrés, 21-12-2026: el pedido falló una vez por la conexión)
+      let r = null;
+      for (let intento = 0; intento < 3 && !r; intento++) {
+        if (intento) await new Promise(fin => setTimeout(fin, 2000 * intento));
+        try { r = await fetch(datos.buzon[i], { method: "PUT", headers: { "Content-Type": "application/json" }, body: cuerpo }); } catch (x) {}
+      }
+      if (!r) { sinRed = true; break; }
+      let j = null; try { j = await r.json(); } catch (x) {}
+      usados.push(i); ponerJson(BUZON, { lista: datos.creado, usados });
+      ok = r.ok && !!j && j.sha256Checksum === sha;   // llegó, y llegó tal cual
     }
     return { ok, sinRed };
   }
