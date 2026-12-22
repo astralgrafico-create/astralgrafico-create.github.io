@@ -146,6 +146,16 @@ ul.lotes li.ok { background: var(--ok-soft); color: var(--ok); font-weight: 700 
 .recordatorio p { font-weight: 700 }
 .pedir { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 14px; padding: 14px; background: var(--surface) }
 .pedir .boton { min-height: 52px }
+/* «Enviado conforme» (Andrés, 22-12-2026): al pedir una revisión sin GitHub, una pantalla entera que confirma que llegó */
+.confirmado { position: fixed; inset: 0; z-index: 20; background: var(--bg); display: flex; align-items: center; justify-content: center;
+  padding: 24px max(16px, env(safe-area-inset-right, 0px)) 24px max(16px, env(safe-area-inset-left, 0px)); overflow-y: auto }
+.confirmado .caja { max-width: 420px; width: 100%; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center }
+.confirmado .visto { width: 96px; height: 96px; flex: none }
+.confirmado .visto circle { fill: var(--ok-soft); stroke: var(--ok); stroke-width: 2.5 }
+.confirmado .visto path { fill: none; stroke: var(--ok); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round }
+.confirmado h1 { color: var(--ok) }
+.confirmado .hora { font-size: 1.15rem; font-weight: 700 }
+.confirmado button { width: 100%; margin-top: 10px }
 pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface);
   border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px }
 </style>
@@ -229,6 +239,16 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
     <p class="estado" id="pedir-estado" role="status"></p>
   </div>
 </main>
+
+<div class="confirmado" id="pedido-ok" role="dialog" aria-modal="true" aria-labelledby="pedido-ok-t" hidden>
+  <div class="caja">
+    <svg class="visto" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21.5"/><path d="M14.5 24.5l6.5 6.5 12.5-14"/></svg>
+    <h1 id="pedido-ok-t">Enviado conforme</h1>
+    <p class="hora" id="pedido-ok-hora"></p>
+    <p class="muted">Tu pedido de revisión llegó a Drive. La revisión parte dentro de la próxima hora; cuando termine, esta página se actualiza con las dudas nuevas.</p>
+    <button type="button" class="primario" id="pedido-ok-volver">Volver</button>
+  </div>
+</div>
 
 <audio id="reproductor" preload="auto" playsinline></audio>
 
@@ -661,10 +681,18 @@ pre { margin: 0; font: .92rem/1.45 var(--mono); white-space: pre-wrap; overflow-
     b.disabled = true; e.className = "estado"; e.textContent = "Enviando el pedido…";
     const { ok, sinRed } = await alBuzon(new TextEncoder().encode(JSON.stringify({ v: 1, tipo: "pedido_revision", quien: QUIEN_NOMBRE, enviado: new Date().toISOString() })));
     b.disabled = false;
+    const hh = hora(new Date().toISOString()).split(" ").pop();
     e.className = "estado " + (ok ? "ok" : "mal");
-    e.textContent = ok ? `Pedido enviado a las ${hora(new Date().toISOString()).split(" ").pop()}. La revisión parte dentro de la próxima hora.`
+    e.textContent = ok ? `Pedido enviado a las ${hh}. La revisión parte dentro de la próxima hora.`
       : sinRed ? "No se pudo enviar. Revisa la conexión y vuelve a intentarlo." : "No se pudo enviar desde aquí. Pídela por GitHub o en la conversación de configuración.";
+    if (ok) {  // pantalla entera «Enviado conforme» (Andrés, 22-12-2026): que no quede duda de que llegó
+      $("#pedido-ok-hora").textContent = `Pedido recibido a las ${hh}`;
+      $("#pedido-ok").hidden = false; $("#pedido-ok-volver").focus();
+    }
   });
+  const cerrarPedidoOk = () => { if ($("#pedido-ok").hidden) return; $("#pedido-ok").hidden = true; $("#pedir-drive").focus(); };
+  $("#pedido-ok-volver").addEventListener("click", cerrarPedidoOk);
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") cerrarPedidoOk(); });
   $("#enviar-directo").addEventListener("click", async () => {
     const b = $("#enviar-directo"); if (!datos || !llave) return;
     b.disabled = true; b.textContent = "Enviando…";
